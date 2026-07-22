@@ -1,0 +1,384 @@
+{
+  "name": "Wildlife Alert & Report Bot",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      },
+      "id": "node-001",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300],
+      "notes": "Fires every 30 minutes. Adjust interval as needed."
+    },
+    {
+      "parameters": {
+        "url": "https://gnews.io/api/v4/search",
+        "authentication": "none",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "q", "value": "wildlife poaching animal attack forest ranger" },
+            { "name": "lang", "value": "en" },
+            { "name": "country", "value": "in" },
+            { "name": "max", "value": "10" },
+            { "name": "token", "value": "YOUR_GNEWS_API_KEY" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-002",
+      "name": "GNews — Fetch Wildlife News",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [460, 200],
+      "notes": "Get free key at https://gnews.io — 100 req/day free tier"
+    },
+    {
+      "parameters": {
+        "url": "https://oauth.reddit.com/r/wildlife+r/india+r/IndianWildlife/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "q", "value": "animal sighting poaching attack forest" },
+            { "name": "sort", "value": "new" },
+            { "name": "limit", "value": "15" },
+            { "name": "restrict_sr", "value": "false" }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      },
+      "id": "node-003",
+      "name": "Reddit — Fetch Wildlife Posts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [460, 340],
+      "notes": "Create Reddit app at https://www.reddit.com/prefs/apps — use OAuth2 credentials in n8n"
+    },
+    {
+      "parameters": {
+        "feedUrl": "https://www.worldwildlife.org/blog.rss",
+        "options": {}
+      },
+      "id": "node-004",
+      "name": "RSS — WWF Feed",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1,
+      "position": [460, 480],
+      "notes": "No API key needed. Add more RSS feeds by duplicating this node."
+    },
+    {
+      "parameters": {
+        "jsCode": "const gnewsItems = $('GNews — Fetch Wildlife News').first().json.articles || [];\nconst redditData = $('Reddit — Fetch Wildlife Posts').first().json;\nconst redditItems = redditData?.data?.children || [];\nconst rssItems = $('RSS — WWF Feed').all();\n\nconst combined = [];\n\nfor (const article of gnewsItems) {\n  combined.push({\n    source: 'gnews',\n    title: article.title || '',\n    description: article.description || '',\n    content: article.content || '',\n    url: article.url || '',\n    published_at: article.publishedAt || new Date().toISOString(),\n    full_text: `${article.title}. ${article.description}. ${article.content}`\n  });\n}\n\nfor (const post of redditItems) {\n  const d = post.data || {};\n  combined.push({\n    source: 'reddit',\n    title: d.title || '',\n    description: d.selftext || '',\n    content: d.selftext || '',\n    url: `https://reddit.com${d.permalink}`,\n    published_at: new Date((d.created_utc || 0) * 1000).toISOString(),\n    full_text: `${d.title}. ${d.selftext}`\n  });\n}\n\nfor (const item of rssItems) {\n  const j = item.json;\n  combined.push({\n    source: 'rss_wwf',\n    title: j.title || '',\n    description: j.contentSnippet || '',\n    content: j.content || '',\n    url: j.link || '',\n    published_at: j.pubDate || new Date().toISOString(),\n    full_text: `${j.title}. ${j.contentSnippet}`\n  });\n}\n\nreturn combined.map(item => ({ json: item }));",
+        "options": {}
+      },
+      "id": "node-005",
+      "name": "Merge & Format All Sources",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 340],
+      "notes": "Combines GNews + Reddit + RSS into unified format for AI processing"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "body": {
+          "model": "llama-3.1-8b-instant",
+          "max_tokens": 300,
+          "temperature": 0.1,
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a wildlife threat classifier for Indian wildlife monitoring. Given a news item, extract structured information and return ONLY valid JSON with no extra text. Return exactly this structure: {\"species\": \"animal name or unknown\", \"location\": \"city/region/state or unknown\", \"threat_type\": \"one of: poaching/human-wildlife-conflict/habitat-loss/animal-sighting/disease/other\", \"severity\": \"one of: HIGH/MEDIUM/LOW\", \"summary\": \"one sentence max 100 chars\", \"is_wildlife_related\": true or false}. Mark severity HIGH only for: poaching, human deaths/injuries from animals, or endangered species sightings. Mark LOW for general news or non-urgent sightings."
+            },
+            {
+              "role": "user",
+              "content": "={{$json.full_text.substring(0, 800)}}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      },
+      "id": "node-006",
+      "name": "Groq — Classify Threat",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [940, 340],
+      "notes": "Get free Groq API key at https://console.groq.com — 14,400 req/day free. Uses Llama 3.1 8B for fast classification."
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  try {\n    const rawContent = item.json.choices?.[0]?.message?.content || '{}';\n    const cleanJson = rawContent.replace(/```json|```/g, '').trim();\n    const parsed = JSON.parse(cleanJson);\n    \n    results.push({\n      json: {\n        ...parsed,\n        source: item.json._sourceData?.source || 'unknown',\n        url: item.json._sourceData?.url || '',\n        title: item.json._sourceData?.title || '',\n        published_at: item.json._sourceData?.published_at || new Date().toISOString()\n      }\n    });\n  } catch(e) {\n    results.push({\n      json: {\n        is_wildlife_related: false,\n        severity: 'LOW',\n        parse_error: true\n      }\n    });\n  }\n}\n\nreturn results;",
+        "options": {}
+      },
+      "id": "node-007",
+      "name": "Parse Groq Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1180, 340],
+      "notes": "Safely parses Groq JSON output. Handles malformed responses gracefully."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-001",
+              "leftValue": "={{ $json.severity }}",
+              "rightValue": "HIGH",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "cond-002",
+              "leftValue": "={{ $json.is_wildlife_related }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-008",
+      "name": "IF — HIGH Severity?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1400, 340],
+      "notes": "Only HIGH severity wildlife alerts proceed to Telegram notification. All others go to log-only path."
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://nominatim.openstreetmap.org/search",
+        "authentication": "none",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "q", "value": "={{ $json.location }}, India" },
+            { "name": "format", "value": "json" },
+            { "name": "limit", "value": "1" }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "User-Agent", "value": "WildlifeAlertBot/1.0 (your@email.com)" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-009",
+      "name": "Nominatim — Geocode Location",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1620, 240],
+      "notes": "OpenStreetMap Nominatim geocoding — completely free. User-Agent header is REQUIRED by their terms of service."
+    },
+    {
+      "parameters": {
+        "jsCode": "const geoData = $input.first().json;\nconst prevData = $('IF — HIGH Severity?').first().json;\n\nlet lat = 'N/A';\nlet lon = 'N/A';\nlet mapLink = '';\n\nif (Array.isArray(geoData) && geoData.length > 0) {\n  lat = parseFloat(geoData[0].lat).toFixed(4);\n  lon = parseFloat(geoData[0].lon).toFixed(4);\n  mapLink = `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}&zoom=12`;\n}\n\nconst threatEmoji = {\n  'poaching': '🚨',\n  'human-wildlife-conflict': '⚠️',\n  'habitat-loss': '🌿',\n  'animal-sighting': '👁️',\n  'disease': '🦠',\n  'other': 'ℹ️'\n};\n\nconst emoji = threatEmoji[prevData.threat_type] || '🚨';\nconst timestamp = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });\n\nconst message = `${emoji} *WILDLIFE ALERT — ${prevData.severity}*\n\n🐾 *Species:* ${prevData.species || 'Unknown'}\n📍 *Location:* ${prevData.location || 'Unknown'}\n⚡ *Threat Type:* ${prevData.threat_type || 'Unknown'}\n📋 *Summary:* ${prevData.summary || 'No summary'}\n🕐 *Detected:* ${timestamp}\n📰 *Source:* ${prevData.source?.toUpperCase() || 'UNKNOWN'}\n🔗 *Read More:* ${prevData.url || 'N/A'}\n🗺️ *Map:* ${mapLink || 'Location not geocoded'}`;\n\nreturn [{\n  json: {\n    message,\n    lat,\n    lon,\n    map_link: mapLink,\n    ...prevData\n  }\n}];",
+        "options": {}
+      },
+      "id": "node-010",
+      "name": "Format Telegram Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1840, 240],
+      "notes": "Builds formatted Telegram message with emoji, location, map link, and source attribution."
+    },
+    {
+      "parameters": {
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "text": "={{ $json.message }}",
+        "additionalFields": {
+          "parse_mode": "Markdown",
+          "disable_web_page_preview": false
+        }
+      },
+      "id": "node-011",
+      "name": "Telegram — Send Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.1,
+      "position": [2060, 240],
+      "notes": "Create bot via @BotFather on Telegram. Get CHAT_ID by messaging @userinfobot. Add Telegram credentials in n8n Settings > Credentials."
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "wildlife_alerts"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ new Date().toISOString() }}",
+            "species": "={{ $json.species }}",
+            "location": "={{ $json.location }}",
+            "lat": "={{ $json.lat }}",
+            "lon": "={{ $json.lon }}",
+            "threat_type": "={{ $json.threat_type }}",
+            "severity": "={{ $json.severity }}",
+            "summary": "={{ $json.summary }}",
+            "source": "={{ $json.source }}",
+            "url": "={{ $json.url }}",
+            "alert_sent": "={{ true }}",
+            "map_link": "={{ $json.map_link }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "node-012",
+      "name": "Google Sheets — Log HIGH Alert",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.3,
+      "position": [2280, 240],
+      "notes": "Logs HIGH severity alerts with map coordinates. Replace YOUR_GOOGLE_SHEET_ID with actual Sheet ID from the URL."
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "wildlife_alerts"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ new Date().toISOString() }}",
+            "species": "={{ $json.species }}",
+            "location": "={{ $json.location }}",
+            "lat": "",
+            "lon": "",
+            "threat_type": "={{ $json.threat_type }}",
+            "severity": "={{ $json.severity }}",
+            "summary": "={{ $json.summary }}",
+            "source": "={{ $json.source }}",
+            "url": "={{ $json.url }}",
+            "alert_sent": "={{ false }}",
+            "map_link": ""
+          }
+        },
+        "options": {}
+      },
+      "id": "node-013",
+      "name": "Google Sheets — Log LOW/MEDIUM",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.3,
+      "position": [1620, 460],
+      "notes": "Logs all non-HIGH items for historical analysis. No Telegram alert sent for these."
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          { "node": "GNews — Fetch Wildlife News", "type": "main", "index": 0 },
+          { "node": "Reddit — Fetch Wildlife Posts", "type": "main", "index": 0 },
+          { "node": "RSS — WWF Feed", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "GNews — Fetch Wildlife News": {
+      "main": [[{ "node": "Merge & Format All Sources", "type": "main", "index": 0 }]]
+    },
+    "Reddit — Fetch Wildlife Posts": {
+      "main": [[{ "node": "Merge & Format All Sources", "type": "main", "index": 1 }]]
+    },
+    "RSS — WWF Feed": {
+      "main": [[{ "node": "Merge & Format All Sources", "type": "main", "index": 2 }]]
+    },
+    "Merge & Format All Sources": {
+      "main": [[{ "node": "Groq — Classify Threat", "type": "main", "index": 0 }]]
+    },
+    "Groq — Classify Threat": {
+      "main": [[{ "node": "Parse Groq Response", "type": "main", "index": 0 }]]
+    },
+    "Parse Groq Response": {
+      "main": [[{ "node": "IF — HIGH Severity?", "type": "main", "index": 0 }]]
+    },
+    "IF — HIGH Severity?": {
+      "main": [
+        [{ "node": "Nominatim — Geocode Location", "type": "main", "index": 0 }],
+        [{ "node": "Google Sheets — Log LOW/MEDIUM", "type": "main", "index": 0 }]
+      ]
+    },
+    "Nominatim — Geocode Location": {
+      "main": [[{ "node": "Format Telegram Message", "type": "main", "index": 0 }]]
+    },
+    "Format Telegram Message": {
+      "main": [[{ "node": "Telegram — Send Alert", "type": "main", "index": 0 }]]
+    },
+    "Telegram — Send Alert": {
+      "main": [[{ "node": "Google Sheets — Log HIGH Alert", "type": "main", "index": 0 }]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "wildlife" },
+    { "name": "automation" },
+    { "name": "free-apis" },
+    { "name": "telegram" },
+    { "name": "groq" }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2025-06-16T00:00:00.000Z",
+  "versionId": "1"
+}
